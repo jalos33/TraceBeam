@@ -31,6 +31,7 @@
                         <option value="ipv6">IPv6</option>
                     </select>
                     <button class="btn btn-success" onclick="addTarget()">+ Add Target</button>
+                    <button class="btn btn-sm" id="mon-bulk-toggle" onclick="toggleBulkAdd()" title="Add many targets at once">⁝⁝ Bulk add</button>
                 </div>
                 <div class="mon-controls">
                     <label class="mon-field">Window
@@ -58,26 +59,83 @@
                 </div>
             </div>
 
+            <!-- Bulk add panel (hidden until toggled) -->
+            <div id="mon-bulk-panel" class="card mon-bulk-panel" style="display:none">
+                <div class="card-header">
+                    <h2>Bulk add targets</h2>
+                    <span class="mon-axis-note">One per line: <code>address</code> or <code>address, name</code>. Blank lines and <code>#</code> comments ignored.</span>
+                </div>
+                <div class="card-body">
+                    <textarea id="mon-bulk-text" class="mon-input mon-bulk-text" rows="8"
+                        placeholder="10.0.0.1, Core switch&#10;10.0.0.2, Edge router&#10;8.8.8.8&#10;example.com"></textarea>
+                    <div class="mon-bulk-actions">
+                        <label class="mon-field">Protocol
+                            <select id="mon-bulk-protocol" class="mon-input">
+                                <option value="auto">Auto</option>
+                                <option value="ipv4">IPv4</option>
+                                <option value="ipv6">IPv6</option>
+                            </select>
+                        </label>
+                        <label class="mon-field mon-check">
+                            <input type="checkbox" id="mon-bulk-skipdupes" checked> Skip addresses already monitored
+                        </label>
+                        <button class="btn btn-success" id="mon-bulk-submit" onclick="submitBulkAdd()">Add all</button>
+                        <button class="btn btn-sm" onclick="toggleBulkAdd(false)">Cancel</button>
+                        <span id="mon-bulk-result" class="mon-updated"></span>
+                    </div>
+                </div>
+            </div>
+
             <!-- Summary (All Targets) -->
             <div id="monitor-summary">
                 <div class="card mon-table-card">
                     <div class="card-header">
                         <h2>All Targets</h2>
+                        <div class="mon-filters">
+                            <input type="search" id="mon-search" class="mon-input mon-input-search"
+                                   placeholder="Search name, host or address…" oninput="onSearchInput()">
+                            <select id="mon-status-filter" class="mon-input" onchange="onFilterChange()" title="Filter by status">
+                                <option value="all">All statuses</option>
+                                <option value="good">Good</option>
+                                <option value="warn">Warn</option>
+                                <option value="bad">Down</option>
+                                <option value="nodata">No data</option>
+                                <option value="paused">Paused</option>
+                            </select>
+                            <select id="mon-page-size" class="mon-input" onchange="onPageSizeChange()" title="Rows per page">
+                                <option value="25">25 / page</option>
+                                <option value="50" selected>50 / page</option>
+                                <option value="100">100 / page</option>
+                                <option value="200">200 / page</option>
+                            </select>
+                        </div>
                         <span id="mon-updated" class="mon-updated"></span>
                     </div>
+
+                    <!-- Selection / bulk action bar (shown only when rows are selected) -->
+                    <div id="mon-bulk-bar" class="mon-bulk-bar" style="display:none">
+                        <span id="mon-bulk-count" class="mon-bulk-count"></span>
+                        <button class="btn btn-sm" id="mon-select-all-matching" onclick="selectAllMatching()"></button>
+                        <button class="btn btn-sm" onclick="bulkAction('enable')">▶ Resume</button>
+                        <button class="btn btn-sm" onclick="bulkAction('disable')">⏸ Pause</button>
+                        <button class="btn btn-sm btn-danger" onclick="bulkAction('delete')">✕ Remove</button>
+                        <button class="btn btn-sm" onclick="clearSelection()">Clear selection</button>
+                    </div>
+
                     <div class="mon-table-wrap">
                         <table class="mon-table" id="mon-summary-table">
                             <thead>
                                 <tr>
-                                    <th class="c-status"></th>
-                                    <th class="c-name">Name</th>
-                                    <th class="c-ip">Host</th>
+                                    <th class="c-check"><input type="checkbox" id="mon-check-all" onchange="toggleSelectPage(this.checked)" title="Select all rows on this page"></th>
+                                    <th class="c-status sortable" data-sort="status" title="Sort by status"></th>
+                                    <th class="c-name sortable" data-sort="name">Name</th>
+                                    <th class="c-ip sortable" data-sort="host">Host</th>
                                     <th class="c-num">Cur</th>
-                                    <th class="c-num">Avg</th>
+                                    <th class="c-num sortable" data-sort="avg">Avg</th>
                                     <th class="c-num">Min</th>
                                     <th class="c-num">Max</th>
                                     <th class="c-num">Jitter</th>
-                                    <th class="c-num">PL%</th>
+                                    <th class="c-num sortable" data-sort="loss">PL%</th>
                                     <th class="c-num">MOS</th>
                                     <th class="c-num">Count</th>
                                     <th class="c-num">Err</th>
@@ -86,13 +144,30 @@
                                 </tr>
                             </thead>
                             <tbody id="mon-summary-body">
-                                <tr><td colspan="14" class="empty">Loading…</td></tr>
+                                <tr><td colspan="15" class="empty">Loading…</td></tr>
                             </tbody>
                         </table>
                     </div>
+
+                    <div class="mon-pager" id="mon-pager">
+                        <span id="mon-pager-info" class="mon-pager-info"></span>
+                        <div class="mon-pager-btns">
+                            <button class="btn btn-sm" id="mon-first" onclick="goPage(1)" title="First page">«</button>
+                            <button class="btn btn-sm" id="mon-prev" onclick="goPage(monPage - 1)">‹ Prev</button>
+                            <span id="mon-pager-pos" class="mon-pager-pos"></span>
+                            <button class="btn btn-sm" id="mon-next" onclick="goPage(monPage + 1)">Next ›</button>
+                            <button class="btn btn-sm" id="mon-last" onclick="goPage(monPages)" title="Last page">»</button>
+                        </div>
+                    </div>
                 </div>
 
-                <!-- Stacked per-target timelines -->
+                <!-- Stacked per-target timelines (current page only) -->
+                <div class="mon-strips-head">
+                    <label class="mon-field mon-check">
+                        <input type="checkbox" id="mon-strips-toggle" onchange="onStripsToggle()"> Show stacked timelines
+                    </label>
+                    <span id="mon-strips-note" class="mon-axis-note"></span>
+                </div>
                 <div id="mon-strips"></div>
             </div>
 

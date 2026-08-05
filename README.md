@@ -162,6 +162,15 @@ Each row has three actions: **⏸ pause** (stop sampling without losing
 history — the row dims and shows a "paused" tag), **✎ rename**, and **✕
 remove** (deletes the target and its history).
 
+Watching a lot of things? The table pages (25/50/100/200 rows), the search
+box filters by name/host/address, the status dropdown filters to just what's
+broken, and the **Name / Host / Avg / PL% / status** column headers sort.
+Search, filter and sort all run server-side across **every** target, not just
+the page on screen — so sorting by PL% really does surface your worst target
+out of thousands. Tick the row checkboxes (or **Select all N matching**) to
+pause, resume or remove targets in bulk, and use **⁝⁝ Bulk add** to paste in
+a whole list at once. See [Scaling to many targets](#scaling-to-many-targets).
+
 Click any target row to open its detail view — latency timeline chart plus
 the **Route / Hops** table, with a **⬇ CSV** button to download that
 window's data. If the hop table says *"Hop data needs elevated
@@ -391,10 +400,96 @@ lan:
   mtr_cycles: 5
   raw_retention_hours: 48   # raw per-probe samples
   retention_days: 30        # per-minute rollups
+
+  # Scale controls — see "Scaling to many targets" below
+  max_targets: 5000
+  max_targets_per_cycle: 250
+  ping_concurrency: 256
+  hop_targets_per_cycle: 16
+  hop_concurrency: 8
 ```
 
 Data (the SQLite DB) is stored in the same OS-specific directory as the
 config, e.g. `~/Library/Application Support/TraceBeam/tracebeam.db` on macOS.
+
+---
+
+## Scaling to many targets
+
+TraceBeam is built to handle thousands of endpoints in the same single
+process. If you're monitoring a handful of targets none of this applies —
+the defaults leave small setups behaving exactly as they always have.
+
+### Adding them
+
+Use **⁝⁝ Bulk add** in the toolbar and paste one target per line:
+
+```
+10.0.0.1, Core switch
+10.0.0.2, Edge router
+8.8.8.8
+example.com
+```
+
+The name after the comma is optional; blank lines and `#` comments are
+skipped. Invalid entries are reported and skipped rather than failing the
+whole paste, so a mostly-good inventory list just works. Addresses already
+being monitored are skipped by default.
+
+The same thing over HTTP, if you'd rather script it:
+
+```bash
+curl -X POST http://127.0.0.1:8742/api/monitor/targets/bulk \
+  -H 'Content-Type: application/json' \
+  -d '{"text": "10.0.0.1, Core switch\n10.0.0.2, Edge router"}'
+```
+
+### What happens at that scale
+
+Pinging 3000 targets every 2 seconds isn't physically sensible from one
+machine, so above `max_targets_per_cycle` TraceBeam **round-robins**: each
+cycle probes the next batch, resuming where it left off. Every target still
+gets sampled — the per-target period just stretches rather than the job
+falling behind and dropping runs. At startup the log tells you what that
+period actually works out to:
+
+```
+2002 enabled targets, 250 per cycle: worst-case per-target sample period ~18s.
+Raise max_targets_per_cycle (and ping_concurrency with it) in config.yaml to shorten it.
+```
+
+To sample more often, raise `max_targets_per_cycle` **and**
+`ping_concurrency` together. Keep `ping_concurrency >= max_targets_per_cycle`:
+an unreachable target holds its worker thread for the full 2-second ping
+timeout, so if a batch needs two waves of threads it can't finish inside
+`sample_interval_seconds` and runs get skipped (harmlessly, but you lose
+resolution).
+
+Hop stats (`mtr`-style traceroutes) rotate the same way but with a much
+smaller batch, because each traceroute takes seconds and holds a raw socket.
+Every target still gets traced — just on a slower rotation.
+
+### Disk
+
+This is the thing to actually plan for. Storage is roughly:
+
+```
+targets × (86400 / effective_sample_period) × raw_retention_hours/24   raw sample rows
+targets × 1440 × retention_days                                       rollup rows
+```
+
+At 3000 targets with the defaults that's on the order of a few GB. If that's
+more than you want, lower `retention_days` (rollups dominate the total) and
+`raw_retention_hours`. Retention is enforced every 30 minutes by a chunked
+delete that won't block sampling while it runs.
+
+### Practical limits
+
+`max_targets` (default 5000) is a guard rail, not a benchmark — raise it if
+you need to. The real constraints are network capacity, how often you need
+each target sampled, and disk. It's still one process writing to one SQLite
+file: fine for thousands of ICMP targets on a LAN, not a replacement for a
+distributed poller across many sites.
 
 ---
 

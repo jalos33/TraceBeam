@@ -47,6 +47,28 @@ let detailTarget = null;
 let detailChart = null;
 const monRows = {};                    // id -> latest summary row
 
+// --- Paging / filtering state -------------------------------------------
+// The server owns filtering, sorting and paging so they apply across every
+// target, not just the ones currently rendered. The client only remembers
+// which slice it asked for.
+let monPage = 1;
+let monPageSize = 50;
+let monPages = 1;
+let monTotal = 0;
+let monQuery = '';
+let monStatusFilter = 'all';
+let monSort = 'id';
+let monOrder = 'asc';
+let monSearchTimer = null;
+let monShowStrips = false;
+// Selected target ids. Kept across polls and pages so a selection built up by
+// paging (or by "select all matching") survives the next refresh.
+const monSelected = new Set();
+
+// Drawing a canvas strip per target is the most expensive thing on the page,
+// so it stays opt-in above this page size.
+const STRIPS_AUTO_MAX = 50;
+
 function fmt(v, unit) {
     if (v == null || isNaN(v)) return '—';
     return (Math.round(v * 100) / 100) + (unit || '');
@@ -55,6 +77,11 @@ function latClass(v) { if (v == null) return 'bad'; if (v < LAT_GOOD) return 'go
 function lossClass(p) { if (p == null) return ''; if (p <= 0) return 'good'; if (p < 2) return 'warn'; return 'bad'; }
 function mosClass(m) { if (m == null) return 'bad'; if (m >= 4) return 'good'; if (m >= 3) return 'warn'; return 'bad'; }
 function statusOf(row) {
+    // The server classifies every target over the same window using identical
+    // rules, so trust it when present — that keeps the dots consistent with
+    // the header totals and with status sorting/filtering, which are computed
+    // for targets that aren't on this page at all.
+    if (row.status) return row.status === 'paused' || row.status === 'nodata' ? 'gray' : row.status;
     if (row.enabled === false) return 'gray';
     if (!row.count) return 'gray';
     if (row.loss_pct >= 50 || row.cur == null) return 'bad';
@@ -62,22 +89,18 @@ function statusOf(row) {
     return 'good';
 }
 
-// Header roll-up: "4 targets · 3 ok · 1 warn" computed from the summary poll.
-function renderHeaderStats(rows) {
+// Header roll-up: "4 targets · 3 ok · 1 warn". Comes from the server's totals,
+// which cover every target — not just the page being displayed.
+function renderHeaderStats(totals) {
     const elStats = document.getElementById('header-stats');
     if (!elStats) return;
-    if (!rows.length) { elStats.textContent = ''; return; }
-    let good = 0, warn = 0, bad = 0, paused = 0;
-    rows.forEach(r => {
-        if (r.enabled === false) { paused++; return; }
-        const s = statusOf(r);
-        if (s === 'bad') bad++; else if (s === 'warn') warn++; else if (s === 'good') good++;
-    });
-    const parts = [rows.length + ' target' + (rows.length === 1 ? '' : 's')];
-    if (good) parts.push(good + ' ok');
-    if (warn) parts.push(warn + ' warn');
-    if (bad) parts.push(bad + ' down');
-    if (paused) parts.push(paused + ' paused');
+    if (!totals || !totals.total) { elStats.textContent = ''; return; }
+    const parts = [totals.total.toLocaleString() + ' target' + (totals.total === 1 ? '' : 's')];
+    if (totals.good) parts.push(totals.good + ' ok');
+    if (totals.warn) parts.push(totals.warn + ' warn');
+    if (totals.bad) parts.push(totals.bad + ' down');
+    if (totals.nodata) parts.push(totals.nodata + ' no data');
+    if (totals.paused) parts.push(totals.paused + ' paused');
     elStats.textContent = parts.join(' · ');
 }
 
@@ -148,12 +171,159 @@ async function renameTarget(id, currentName, ev) {
     }
 }
 
+// --- Bulk add ---
+function toggleBulkAdd(force) {
+    const panel = document.getElementById('mon-bulk-panel');
+    const open = force === undefined ? panel.style.display === 'none' : force;
+    panel.style.display = open ? 'block' : 'none';
+    if (open) document.getElementById('mon-bulk-text').focus();
+    else document.getElementById('mon-bulk-result').textContent = '';
+}
+
+async function submitBulkAdd() {
+    const textEl = document.getElementById('mon-bulk-text');
+    const resultEl = document.getElementById('mon-bulk-result');
+    const btn = document.getElementById('mon-bulk-submit');
+    const text = textEl.value;
+    if (!text.trim()) { textEl.focus(); return; }
+
+    btn.disabled = true;
+    resultEl.textContent = 'Adding…';
+    try {
+        const r = await fetch(API + '/monitor/targets/bulk', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+                text,
+                protocol: document.getElementById('mon-bulk-protocol').value,
+                skip_duplicates: document.getElementById('mon-bulk-skipdupes').checked,
+            }),
+        });
+        const d = await r.json();
+        if (!r.ok) { resultEl.textContent = 'Failed: ' + (d.detail || r.status); return; }
+
+        const bits = ['Added ' + d.added];
+        if (d.skipped_duplicates) bits.push(d.skipped_duplicates + ' duplicate(s) skipped');
+        if (d.invalid) bits.push(d.invalid + ' invalid');
+        if (d.truncated) bits.push('stopped at the ' + d.max_targets + '-target limit');
+        resultEl.textContent = bits.join(' · ');
+
+        if (d.errors && d.errors.length) {
+            console.warn('Bulk add rejected entries:', d.errors);
+            resultEl.textContent += ' (see console for details)';
+        }
+        if (d.added) textEl.value = '';
+        monPage = 1;
+        loadSummary();
+    } catch (e) {
+        resultEl.textContent = 'Error: ' + e.message;
+    } finally {
+        btn.disabled = false;
+    }
+}
+
+// --- Selection + bulk actions -------------------------------------------
+function clearSelection() {
+    monSelected.clear();
+    renderBulkBar();
+    document.querySelectorAll('#mon-summary-body input.row-check').forEach(c => { c.checked = false; });
+    const all = document.getElementById('mon-check-all');
+    if (all) { all.checked = false; all.indeterminate = false; }
+}
+
+function toggleSelectPage(checked) {
+    document.querySelectorAll('#mon-summary-body input.row-check').forEach(c => {
+        c.checked = checked;
+        const id = Number(c.dataset.id);
+        if (checked) monSelected.add(id); else monSelected.delete(id);
+    });
+    renderBulkBar();
+}
+
+function renderBulkBar() {
+    const bar = document.getElementById('mon-bulk-bar');
+    const count = document.getElementById('mon-bulk-count');
+    const allBtn = document.getElementById('mon-select-all-matching');
+    if (!bar) return;
+    if (!monSelected.size) { bar.style.display = 'none'; return; }
+    bar.style.display = 'flex';
+    count.textContent = monSelected.size.toLocaleString() + ' selected';
+    // Offer widening the selection to everything the current filter matches,
+    // which is the only practical way to act on thousands of rows at once.
+    if (monSelected.size < monTotal) {
+        allBtn.style.display = '';
+        allBtn.textContent = 'Select all ' + monTotal.toLocaleString() + ' matching';
+    } else {
+        allBtn.style.display = 'none';
+    }
+}
+
+async function selectAllMatching() {
+    try {
+        const params = new URLSearchParams({ window: monWindow });
+        if (monQuery) params.set('q', monQuery);
+        if (monStatusFilter !== 'all') params.set('status', monStatusFilter);
+        const r = await fetch(API + '/monitor/targets/ids?' + params);
+        const d = await r.json();
+        (d.ids || []).forEach(id => monSelected.add(id));
+        document.querySelectorAll('#mon-summary-body input.row-check').forEach(c => { c.checked = true; });
+        const all = document.getElementById('mon-check-all');
+        if (all) { all.checked = true; all.indeterminate = false; }
+        renderBulkBar();
+    } catch (e) {
+        alert('Could not expand selection: ' + e.message);
+    }
+}
+
+async function bulkAction(action) {
+    const ids = Array.from(monSelected);
+    if (!ids.length) return;
+    const verb = { enable: 'Resume', disable: 'Pause', delete: 'Remove' }[action];
+    const noun = ids.length.toLocaleString() + ' target' + (ids.length === 1 ? '' : 's');
+    if (action === 'delete' && !confirm('Remove ' + noun + ' and all their history?')) return;
+    if (action !== 'delete' && !confirm(verb + ' ' + noun + '?')) return;
+
+    try {
+        const r = await fetch(API + '/monitor/targets/bulk-action', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ action, ids }),
+        });
+        const d = await r.json();
+        if (!r.ok) { alert('Bulk ' + action + ' failed: ' + (d.detail || r.status)); return; }
+        if (action === 'delete' && detailId != null && monSelected.has(detailId)) closeDetail();
+        clearSelection();
+        loadSummary();
+    } catch (e) {
+        alert('Bulk ' + action + ' failed: ' + e.message);
+    }
+}
+
 // --- Summary view ---
+function summaryParams() {
+    const p = new URLSearchParams({
+        window: monWindow,
+        page: String(monPage),
+        page_size: String(monPageSize),
+        sort: monSort,
+        order: monOrder,
+    });
+    if (monQuery) p.set('q', monQuery);
+    if (monStatusFilter !== 'all') p.set('status', monStatusFilter);
+    return p;
+}
+
 async function loadSummary() {
     try {
-        const r = await fetch(API + '/monitor/summary?window=' + monWindow);
+        const r = await fetch(API + '/monitor/summary?' + summaryParams());
         const d = await r.json();
+        const pg = d.pagination || {};
+        monPage = pg.page || 1;
+        monPages = pg.pages || 1;
+        monTotal = pg.total || 0;
+        renderHeaderStats(d.totals);
         renderSummary(d.targets || []);
+        renderPager(pg);
         document.getElementById('mon-updated').textContent = 'Updated ' + new Date().toLocaleTimeString();
     } catch (e) {
         console.error('summary error', e);
@@ -162,10 +332,13 @@ async function loadSummary() {
 
 function renderSummary(rows) {
     const body = document.getElementById('mon-summary-body');
-    renderHeaderStats(rows);
     if (!rows.length) {
-        body.innerHTML = '<tr><td colspan="14" class="empty">No targets yet — add one above to start monitoring.</td></tr>';
+        const msg = (monQuery || monStatusFilter !== 'all')
+            ? 'No targets match this filter.'
+            : 'No targets yet — add one above to start monitoring.';
+        body.innerHTML = '<tr><td colspan="15" class="empty">' + msg + '</td></tr>';
         renderStrips(rows);
+        renderBulkBar();
         return;
     }
     body.innerHTML = '';
@@ -173,8 +346,15 @@ function renderSummary(rows) {
         monRows[row.id] = row;
         const paused = row.enabled === false;
         const tr = el('tr', 'mon-row' + (paused ? ' mon-row-paused' : ''));
-        tr.onclick = () => openDetail(row.id);
+        // Row actions are wired by delegation (see wireSummaryTable) rather
+        // than inline onclick handlers: one listener instead of four per row
+        // matters at 200 rows a page, and it keeps target names out of an
+        // HTML-attribute JS context where quoting them is fragile.
+        tr.dataset.id = row.id;
+        tr.dataset.name = row.name;
+        tr.dataset.paused = paused ? '1' : '';
         tr.innerHTML = `
+            <td class="c-check"><input type="checkbox" class="row-check" data-id="${row.id}"${monSelected.has(row.id) ? ' checked' : ''}></td>
             <td class="c-status"><span class="sdot ${statusOf(row)}"></span></td>
             <td class="c-name">${esc(row.name)}${paused ? ' <span class="paused-tag">paused</span>' : ''}</td>
             <td class="c-ip"><code>${esc(row.host)}</code></td>
@@ -189,20 +369,117 @@ function renderSummary(rows) {
             <td class="c-num ${row.err ? 'bad' : 'muted'}">${row.err || 0}</td>
             <td class="c-spark"><canvas class="spark" width="180" height="34"></canvas></td>
             <td class="c-act">
-                <button class="icon-btn" title="${paused ? 'Resume monitoring' : 'Pause monitoring'}" onclick="toggleTarget(${row.id}, ${paused}, event)">${paused ? '▶' : '⏸'}</button>
-                <button class="icon-btn" title="Rename" onclick="renameTarget(${row.id}, '${esc(row.name)}', event)">✎</button>
-                <button class="icon-btn" title="Remove" onclick="deleteTarget(${row.id}, '${esc(row.name)}', event)">✕</button>
+                <button class="icon-btn" data-act="toggle" title="${paused ? 'Resume monitoring' : 'Pause monitoring'}">${paused ? '▶' : '⏸'}</button>
+                <button class="icon-btn" data-act="rename" title="Rename">✎</button>
+                <button class="icon-btn" data-act="delete" title="Remove">✕</button>
             </td>`;
         body.appendChild(tr);
         drawSparkline(tr.querySelector('canvas.spark'), row.series || []);
     });
+    syncCheckAll();
+    renderBulkBar();
     renderStrips(rows);
 }
 
-// Stacked per-target timeline strips (all-targets overview panel).
+function syncCheckAll() {
+    const all = document.getElementById('mon-check-all');
+    if (!all) return;
+    const boxes = Array.from(document.querySelectorAll('#mon-summary-body input.row-check'));
+    const checked = boxes.filter(b => b.checked).length;
+    all.checked = boxes.length > 0 && checked === boxes.length;
+    all.indeterminate = checked > 0 && checked < boxes.length;
+}
+
+function renderPager(pg) {
+    const info = document.getElementById('mon-pager-info');
+    const pos = document.getElementById('mon-pager-pos');
+    if (!info) return;
+    info.textContent = monTotal
+        ? `Showing ${pg.start.toLocaleString()}–${pg.end.toLocaleString()} of ${monTotal.toLocaleString()}`
+        : 'No targets';
+    pos.textContent = `Page ${monPage.toLocaleString()} / ${monPages.toLocaleString()}`;
+    document.getElementById('mon-first').disabled = monPage <= 1;
+    document.getElementById('mon-prev').disabled = monPage <= 1;
+    document.getElementById('mon-next').disabled = monPage >= monPages;
+    document.getElementById('mon-last').disabled = monPage >= monPages;
+    document.getElementById('mon-pager').style.display = monPages > 1 ? 'flex' : 'none';
+}
+
+function goPage(n) {
+    const target = Math.min(Math.max(1, n), monPages);
+    if (target === monPage) return;
+    monPage = target;
+    loadSummary();
+}
+
+function onSearchInput() {
+    // Debounced: typing shouldn't fire a full-table query per keystroke.
+    clearTimeout(monSearchTimer);
+    monSearchTimer = setTimeout(() => {
+        monQuery = document.getElementById('mon-search').value.trim();
+        monPage = 1;
+        loadSummary();
+    }, 250);
+}
+
+function onFilterChange() {
+    monStatusFilter = document.getElementById('mon-status-filter').value;
+    monPage = 1;
+    loadSummary();
+}
+
+function onPageSizeChange() {
+    monPageSize = parseInt(document.getElementById('mon-page-size').value, 10) || 50;
+    monPage = 1;
+    // A canvas strip per row gets expensive fast; drop back to off rather than
+    // silently making the page janky when someone jumps to 200 rows.
+    if (monPageSize > STRIPS_AUTO_MAX && monShowStrips) {
+        monShowStrips = false;
+        document.getElementById('mon-strips-toggle').checked = false;
+        document.getElementById('mon-strips').innerHTML = '';
+    }
+    applyStripsAvailability();
+    loadSummary();
+}
+
+function onSortClick(key) {
+    if (monSort === key) monOrder = monOrder === 'asc' ? 'desc' : 'asc';
+    else { monSort = key; monOrder = key === 'status' ? 'asc' : 'desc'; }
+    monPage = 1;
+    renderSortIndicators();
+    loadSummary();
+}
+
+function renderSortIndicators() {
+    document.querySelectorAll('#mon-summary-table th.sortable').forEach(th => {
+        th.classList.toggle('sorted', th.dataset.sort === monSort);
+        th.dataset.dir = th.dataset.sort === monSort ? monOrder : '';
+    });
+}
+
+function onStripsToggle() {
+    monShowStrips = document.getElementById('mon-strips-toggle').checked;
+    const wrap = document.getElementById('mon-strips');
+    if (!monShowStrips) { wrap.innerHTML = ''; wrap.dataset.key = ''; }
+    applyStripsAvailability();
+    if (monShowStrips && detailId == null) loadSummary();
+}
+
+function applyStripsAvailability() {
+    const note = document.getElementById('mon-strips-note');
+    if (!note) return;
+    note.textContent = monShowStrips
+        ? 'Drawn for the targets on this page only.'
+        : (monPageSize > STRIPS_AUTO_MAX
+            ? 'Off — a canvas per row is slow at ' + monPageSize + ' rows a page. Use 50/page or fewer.'
+            : 'One stacked timeline per target on this page.');
+}
+
+// Stacked per-target timeline strips (current page only).
 function renderStrips(rows) {
     const wrap = document.getElementById('mon-strips');
     if (!wrap) return;
+    if (!monShowStrips) { wrap.innerHTML = ''; wrap.dataset.key = ''; return; }
     // (Re)build the strip cards only when the set of targets changes; otherwise
     // just redraw the canvases in place so it stays smooth.
     const key = rows.map(r => r.id).join(',');
@@ -562,7 +839,50 @@ function scheduleMonitor() {
     if (monTimer) clearInterval(monTimer);
     monTimer = setInterval(monitorTick, pollInterval());
 }
+
+// One listener on the tbody handles row clicks, the action buttons and the
+// selection checkboxes for every row, however many are rendered.
+function wireSummaryTable() {
+    const body = document.getElementById('mon-summary-body');
+    if (!body) return;
+
+    body.addEventListener('change', e => {
+        const box = e.target.closest('input.row-check');
+        if (!box) return;
+        const id = Number(box.dataset.id);
+        if (box.checked) monSelected.add(id); else monSelected.delete(id);
+        syncCheckAll();
+        renderBulkBar();
+    });
+
+    body.addEventListener('click', e => {
+        const tr = e.target.closest('tr.mon-row');
+        if (!tr) return;
+        const id = Number(tr.dataset.id);
+        const name = tr.dataset.name;
+
+        if (e.target.closest('td.c-check')) return;   // checkbox handles itself
+
+        const btn = e.target.closest('button.icon-btn');
+        if (btn) {
+            e.stopPropagation();
+            if (btn.dataset.act === 'toggle') toggleTarget(id, !!tr.dataset.paused, e);
+            else if (btn.dataset.act === 'rename') renameTarget(id, name, e);
+            else if (btn.dataset.act === 'delete') deleteTarget(id, name, e);
+            return;
+        }
+        openDetail(id);
+    });
+
+    document.querySelectorAll('#mon-summary-table th.sortable').forEach(th => {
+        th.addEventListener('click', () => onSortClick(th.dataset.sort));
+    });
+}
+
 function startMonitor() {
+    wireSummaryTable();
+    renderSortIndicators();
+    applyStripsAvailability();
     loadSummary();
     scheduleMonitor();
     const addr = document.getElementById('mon-address');

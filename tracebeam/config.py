@@ -1,5 +1,6 @@
 """Configuration loader for TraceBeam."""
 
+import copy
 from pathlib import Path
 from typing import Any
 
@@ -24,13 +25,22 @@ _default_config = {
         "mtr_cycles": 5,
         "raw_retention_hours": 48,
         "retention_days": 30,
+        # Scale controls — see config.yaml for what each one does.
+        "max_targets": 5000,
+        "max_targets_per_cycle": 250,
+        "ping_concurrency": 256,
+        "hop_targets_per_cycle": 16,
+        "hop_concurrency": 8,
     },
 }
 
 
 def get_config() -> dict[str, Any]:
     """Load config from YAML or return defaults."""
-    config = _default_config.copy()
+    # deepcopy, not .copy() -- a shallow copy shares the nested section dicts,
+    # so the ``.update()`` below would permanently mutate _default_config and
+    # leak one caller's file-loaded values into every later get_config().
+    config = copy.deepcopy(_default_config)
 
     for path in _CONFIG_PATHS:
         if path.exists():

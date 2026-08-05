@@ -43,6 +43,7 @@ async def lifespan(app: FastAPI):
         yield
     finally:
         tasks.scheduler.shutdown()
+        tasks.shutdown_pools()
 
 
 app = FastAPI(title="TraceBeam LAN Monitor", lifespan=lifespan)
