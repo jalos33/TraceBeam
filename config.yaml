@@ -16,3 +16,20 @@ lan:
   mtr_cycles: 5
   raw_retention_hours: 48
   retention_days: 30
+
+  # --- Scale controls (see README "Scaling to many targets") ---
+  # Upper bound on how many targets may exist at once.
+  max_targets: 5000
+  # Targets pinged per sample cycle. When you have more enabled targets than
+  # this, TraceBeam round-robins through them, so the effective per-target
+  # sample period becomes sample_interval_seconds * ceil(targets / this).
+  # 0 = no batching (ping every enabled target every cycle).
+  max_targets_per_cycle: 250
+  # Worker threads used for those pings. Keep this >= max_targets_per_cycle:
+  # an unreachable target blocks its thread for the full 2s ping timeout, so
+  # if the batch needs two waves of threads a cycle can't finish within
+  # sample_interval_seconds and runs get skipped.
+  ping_concurrency: 256
+  # Same idea for the mtr-style hop stats, which are far more expensive.
+  hop_targets_per_cycle: 16
+  hop_concurrency: 8

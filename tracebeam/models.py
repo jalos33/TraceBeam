@@ -20,6 +20,12 @@ class MonitorTarget(Base):
     enabled = Column(Boolean, default=True)
     created_at = Column(DateTime(timezone=True), default=lambda: datetime.utcnow())
 
+    __table_args__ = (
+        # The sampler pages through enabled targets ordered by id; this index
+        # makes that a seek instead of a scan of every target.
+        Index("ix_monitor_targets_enabled_id", "enabled", "id"),
+    )
+
 
 class PingSample(Base):
     """Raw per-probe ping result (short retention, ~48h)."""
@@ -34,6 +40,11 @@ class PingSample(Base):
 
     __table_args__ = (
         Index("ix_ping_samples_target_ts", "target_id", "timestamp"),
+        # Time-only index. The composite above leads with target_id, so it
+        # can't serve a bare "timestamp >= X" -- which is exactly what the
+        # retention delete and the all-targets live-status rollup do. Without
+        # it, both scan every sample row in the table.
+        Index("ix_ping_samples_ts", "timestamp"),
     )
 
 
@@ -56,6 +67,7 @@ class PingRollup(Base):
 
     __table_args__ = (
         Index("ix_ping_rollups_target_bucket", "target_id", "bucket"),
+        Index("ix_ping_rollups_bucket", "bucket"),   # retention delete + rollup backfill
     )
 
 
