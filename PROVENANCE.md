@@ -2,8 +2,7 @@
 
 This file documents where TraceBeam's code came from and how it was built. It
 exists as a clear, dated record of independent creation, in case the project's
-originality is ever questioned. See [`PATENT_ANALYSIS.md`](PATENT_ANALYSIS.md)
-for the broader IP risk assessment.
+originality is ever questioned.
 
 ## Lineage
 
