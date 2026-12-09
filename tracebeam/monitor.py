@@ -14,9 +14,13 @@ must be set per-probe. See README.md "Permissions" for per-OS setup
 
 from __future__ import annotations
 
+import itertools
+import random
 import re
 import socket
 import statistics
+import threading
+import time
 from ipaddress import ip_address
 from urllib.parse import urlparse
 
@@ -51,6 +55,16 @@ _HOSTNAME_RE = re.compile(
 
 PING_TIMEOUT = 2.0
 TRACEROUTE_MAX_HOPS = 30
+# Per-probe wait for a hop's reply. Every probe to a silent hop costs this
+# much, and each hop now gets all of its probes (see _trace), so it is kept
+# shorter than PING_TIMEOUT; router replies arrive far inside a second.
+TRACEROUTE_PROBE_TIMEOUT = 1.0
+# Pause after each answered probe; routers rate-limit ICMP Time Exceeded.
+TRACEROUTE_PROBE_INTERVAL = 0.05
+# Stop after this many consecutive hops that answer nothing (the destination
+# or a firewall is dropping ICMP); probing on to TRACEROUTE_MAX_HOPS would
+# only add rows of guaranteed 100% loss.
+TRACEROUTE_MAX_SILENT_HOPS = 3
 
 
 class TargetError(ValueError):
@@ -184,21 +198,96 @@ def _rdns(ip: str) -> str:
 
 hop_stats_permission_denied = False  # set True once, for tasks.py to log a single warning
 
+# ICMP identifiers for traces. Hop stats run several traces at once, and a raw
+# socket sees every ICMP packet arriving at the host, so each trace needs its
+# own id or one trace could pick up another's replies.
+_trace_ids = itertools.count(random.randrange(0x10000))
+_trace_ids_lock = threading.Lock()
+
+
+def _next_trace_id() -> int:
+    with _trace_ids_lock:
+        return next(_trace_ids) & 0xFFFF
+
+
+def _trace(address: str, family: int, count: int) -> list[icmplib.Hop]:
+    """TTL-stepped traceroute that sends every probe to every hop.
+
+    Replaces ``icmplib.traceroute()``, whose per-hop loss is unusable for an
+    mtr-style table: it stops probing a hop at the first unanswered probe, and
+    drops the hop altogether when that is the first probe. A hop's loss could
+    therefore only read 0%, 50%, 33%, 25%, 20% (one drop after k replies) or
+    vanish from the path, and its "sent" count varied run to run. It also
+    reuses sequence numbers 0..count-1 at every TTL, so a reply arriving late
+    for one hop could be credited to the next.
+
+    Built only from icmplib's public socket/request API -- the library itself
+    is used unmodified (see NOTICE.md). Raises icmplib errors like
+    ``icmplib.traceroute()`` did (permission, name lookup, socket).
+    """
+    if icmplib.is_hostname(address):
+        address = icmplib.resolve(address, family)[0]
+    sock_cls = (icmplib.ICMPv6Socket if icmplib.is_ipv6_address(address)
+                else icmplib.ICMPv4Socket)
+    ident = _next_trace_id()
+    sequence = 0
+    hops: list[icmplib.Hop] = []
+    silent_run = 0
+
+    with sock_cls() as sock:
+        for ttl in range(1, TRACEROUTE_MAX_HOPS + 1):
+            sent = 0
+            rtts: list[float] = []
+            source = None
+            path_ends = False
+            for _ in range(count):
+                request = icmplib.ICMPRequest(
+                    destination=address, id=ident, sequence=sequence, ttl=ttl)
+                # Unique per probe, so a late reply can't match a later probe.
+                sequence = (sequence + 1) & 0xFFFF
+                sock.send(request)
+                sent += 1
+                try:
+                    reply = sock.receive(request, TRACEROUTE_PROBE_TIMEOUT)
+                except icmplib.TimeoutExceeded:
+                    continue          # counted as lost; keep probing this hop
+                rtts.append((reply.time - request.time) * 1000)
+                source = source or reply.source
+                try:
+                    reply.raise_for_status()
+                    path_ends = True  # echo reply: destination reached
+                except icmplib.TimeExceeded:
+                    pass              # an intermediate router
+                except icmplib.ICMPError:
+                    path_ends = True  # e.g. unreachable: nothing beyond here
+                time.sleep(TRACEROUTE_PROBE_INTERVAL)
+
+            hops.append(icmplib.Hop(
+                address=source, packets_sent=sent, rtts=rtts, distance=ttl))
+            if path_ends:
+                break
+            silent_run = 0 if rtts else silent_run + 1
+            if silent_run >= TRACEROUTE_MAX_SILENT_HOPS:
+                break
+
+    # A trailing run of silent hops says only "nothing answered past here";
+    # the last responding hop already shows that, without fake 100% rows.
+    while hops and not hops[-1].is_alive:
+        hops.pop()
+    return hops
+
 
 def run_hop_stats(host: str, protocol: str = "auto", cycles: int = 5) -> list[dict]:
     """Trace the path to ``host`` and return per-hop latency/loss stats.
 
     Equivalent to mtr's per-hop table: each hop is probed ``cycles`` times
-    as the path is discovered via icmplib.traceroute. Always requires a raw
+    as the path is discovered (see ``_trace``). A hop that answers none of
+    its probes is reported as ``???`` with 100% loss. Always requires a raw
     socket (TTL must be set per-probe) — returns ``[]`` if unavailable.
     """
     global hop_stats_permission_denied
     try:
-        hops = icmplib.traceroute(
-            host, count=cycles, timeout=PING_TIMEOUT,
-            family=_family_int(host, protocol),
-            max_hops=TRACEROUTE_MAX_HOPS,
-        )
+        hops = _trace(host, _family_int(host, protocol), cycles)
     except icmplib.SocketPermissionError:
         hop_stats_permission_denied = True
         return []

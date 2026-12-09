@@ -68,7 +68,10 @@ reproduced in this project's dependency tree — see
 canonical source.
 
 TraceBeam uses `icmplib` **unmodified**, calling only its public API
-(`ping()`, `traceroute()`) from `tracebeam/monitor.py`. Under LGPL-3.0 §4,
+(`ping()`, plus the exported `ICMPv4Socket`/`ICMPv6Socket`, `ICMPRequest`,
+`Hop`, `resolve()`, address helpers and exception classes for its own
+per-hop traceroute loop)
+from `tracebeam/monitor.py`. Under LGPL-3.0 §4,
 an unmodified Library used through its published interface by an
 Application (this is exactly that case) permits combining/bundling; the
 practical obligation is that the Library's Minimal Corresponding Source

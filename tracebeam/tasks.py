@@ -38,6 +38,11 @@ PRUNE_CHUNK = 5000
 # modern builds but only 999 on older ones -- stay well under either.
 SQL_IN_CHUNK = 400
 
+# How long after a minute closes before its rollup is built: covers the gap
+# between a sample's timestamp and its commit (see _rollup_sync). The rollup
+# looks back 5 minutes every 60s, so this delays a bucket without dropping one.
+ROLLUP_GRACE_SECONDS = 10
+
 # "No limit" sentinel for batch sizes, large enough to cover max_targets.
 _NO_LIMIT = 1_000_000
 
@@ -214,8 +219,13 @@ def _rollup_sync():
     """
     db = SessionLocal()
     try:
-        now = datetime.utcnow()
-        # Process the last few fully-complete minutes.
+        # Process the last few fully-complete minutes. A bucket isn't eligible
+        # until a grace period after it closes: a sample is stamped before it
+        # is committed, so one stamped at 12:00:59.9 can land after a rollup
+        # that ran at 12:01:00.0 -- and since an existing bucket is never
+        # rolled up again, that sample (lost or not) would be missing from the
+        # rollup, and from every >6h window's PL%, for good.
+        now = datetime.utcnow() - timedelta(seconds=ROLLUP_GRACE_SECONDS)
         current_min = now.replace(second=0, microsecond=0)
         buckets = [current_min - timedelta(minutes=i) for i in range(1, 6)]
         lo, hi = min(buckets), max(buckets) + timedelta(minutes=1)

@@ -29,7 +29,8 @@ copying, decompiling, or reimplementing any commercial product:
   `traceroute` (1987): increment the IP TTL per probe and read the returned
   ICMP "Time Exceeded". Implemented here via the open-source library
   [`icmplib`](https://github.com/ValentinBELYN/icmplib), used **unmodified**
-  through its public API (`ping()`, `traceroute()`) from
+  through its public API (`ping()`, and its exported socket/request
+  classes for TraceBeam's own per-hop probe loop) from
   `tracebeam/monitor.py`.
 - **Per-hop latency / loss / jitter tables** — the long-established model of
   `mtr` (1997) and `SmokePing` (~2000).
