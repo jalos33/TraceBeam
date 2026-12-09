@@ -8,14 +8,14 @@ file exists — to be explicit about what's inside and under what terms.
 
 | Package | Version floor | License | Modified? |
 |---------|---------------|---------|-----------|
-| fastapi | ≥0.136.1 | MIT | No |
-| starlette | ≥1.3.1 | BSD-3-Clause | No |
-| uvicorn | ≥0.34.0 | BSD-3-Clause | No |
-| sqlalchemy | ≥2.0.0 | MIT | No |
-| apscheduler | ≥3.10.0 | MIT | No |
-| pyyaml | ≥6.0 | MIT | No |
+| fastapi | ≥0.166.0 | MIT | No |
+| starlette | ≥1.10.0 | BSD-3-Clause | No |
+| uvicorn | ≥0.56.0 | BSD-3-Clause | No |
+| sqlalchemy | ≥2.1.10 | MIT | No |
+| apscheduler | ≥3.11.3 | MIT | No |
+| pyyaml | ≥6.0.4 | MIT | No |
 | icmplib | ≥3.0.4 | **LGPL-3.0** | No |
-| platformdirs | ≥4.4.0 | MIT | No |
+| platformdirs | ≥4.14.9 | MIT | No |
 | Chart.js (vendored, `tracebeam/static/js/vendor/chart.umd.min.js`) | 4.4.7 | MIT | No |
 
 ## Transitive dependencies bundled in the executables
@@ -23,6 +23,11 @@ file exists — to be explicit about what's inside and under what terms.
 The prebuilt executables bundle not just the direct dependencies above but
 their full dependency closure. Every additional package pulled in is
 permissively licensed. The complete bundled runtime closure and its licenses:
+
+> `opentelemetry-api` is a required dependency of current FastAPI releases. It is
+> the vendor-neutral *API* only — no OpenTelemetry SDK or exporter is
+> installed or bundled, so it is a no-op: TraceBeam emits no telemetry and
+> makes no network connections because of it.
 
 | Package | License |
 |---------|---------|
@@ -33,13 +38,13 @@ permissively licensed. The complete bundled runtime closure and its licenses:
 | h11 | MIT |
 | httptools | MIT |
 | idna | BSD-3-Clause |
-| packaging | Apache-2.0 OR BSD-2-Clause |
+| opentelemetry-api | Apache-2.0 |
 | pydantic | MIT |
 | pydantic-core | MIT |
 | python-dotenv | BSD-3-Clause |
-| sortedcontainers | Apache-2.0 |
-| tzlocal | MIT |
 | typing-extensions | PSF-2.0 |
+| typing-inspection | MIT |
+| tzlocal | MIT |
 | uvloop | Apache-2.0 / MIT (dual) |
 | watchfiles | MIT |
 | websockets | BSD-3-Clause |
