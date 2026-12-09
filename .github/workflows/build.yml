@@ -57,13 +57,18 @@ jobs:
         with:
           python-version: "3.12"
 
-      - name: Generate CycloneDX SBOM (isolated install of runtime deps)
+      # Two venvs: the SBOM tool lives in its own, so the scanned environment
+      # holds only what the executables bundle -- not cyclonedx-bom and its
+      # dependencies (which include an LGPL package TraceBeam doesn't ship).
+      # No fallback: a failed SBOM fails the release instead of shipping "{}".
+      - name: Generate CycloneDX SBOM (runtime deps only)
         run: |
           python -m venv sbomenv
           ./sbomenv/bin/pip install --upgrade pip
-          ./sbomenv/bin/pip install -r requirements.txt cyclonedx-bom
-          ./sbomenv/bin/cyclonedx-py environment ./sbomenv --output-format JSON -o sbom.cdx.json \
-            || echo '{}' > sbom.cdx.json
+          ./sbomenv/bin/pip install -r requirements.txt
+          python -m venv sbomtool
+          ./sbomtool/bin/pip install cyclonedx-bom
+          ./sbomtool/bin/cyclonedx-py environment ./sbomenv/bin/python --output-format JSON -o sbom.cdx.json
 
       - uses: actions/download-artifact@v8
         with:
