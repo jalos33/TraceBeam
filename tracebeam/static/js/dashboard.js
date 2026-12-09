@@ -677,21 +677,49 @@ function renderHops(hops, permissionDenied) {
         return;
     }
     const scaleMax = Math.max(1, ...hops.map(h => h.worst_ms || 0));
+
+    // Loss at a hop only matters if it carries on to the hops after it. Many
+    // routers rate-limit the "time exceeded" replies traceroute relies on
+    // while forwarding traffic perfectly, so a hop can show 60% while every
+    // later hop shows 0%. Colour by the loss that persists downstream; the
+    // PL% cell still prints what was measured. Silent (???) hops don't count
+    // as downstream evidence either way.
+    const carried = new Array(hops.length);
+    let downstream = Infinity;
+    for (let i = hops.length - 1; i >= 0; i--) {
+        const own = hops[i].loss_pct || 0;
+        carried[i] = Math.min(own, downstream);
+        if (hops[i].host !== '???') downstream = Math.min(downstream, own);
+    }
+
     body.innerHTML = '';
-    hops.forEach(h => {
-        const st = h.host === '???' ? 'gray' : (h.loss_pct >= 50 ? 'bad' : h.loss_pct > 0 ? 'warn' : 'good');
-        const best = h.best_ms || 0, worst = h.worst_ms || 0, avg = h.avg_ms || 0;
-        const left = (best / scaleMax) * 100;
-        const width = Math.max(2, ((worst - best) / scaleMax) * 100);
-        const avgPos = (avg / scaleMax) * 100;
-        const barColor = latClass(h.avg_ms);
+    hops.forEach((h, i) => {
+        const own = h.loss_pct || 0;
+        const real = carried[i];
+        const st = h.host === '???' ? 'gray' : (real >= 50 ? 'bad' : real > 0 ? 'warn' : 'good');
+        const lossCls = real < own ? (real > 0 ? lossClass(real) : 'muted') : lossClass(h.loss_pct);
+        const lossTip = real < own
+            ? ` title="${real > 0
+                ? `Only ${fmt(real)}% of this continues to later hops; the rest is this router not answering traceroute.`
+                : `This router is not answering ${own >= 100 ? '' : 'every '}traceroute probe${own >= 100 ? 's' : ''}; later hops show no loss, so traffic is not being dropped here.`}"`
+            : '';
         const tr = el('tr');
+        // No replies, no latency: draw an empty track rather than a stub bar.
+        let bar = '';
+        if (h.avg_ms != null) {
+            const best = h.best_ms || 0, worst = h.worst_ms || 0, avg = h.avg_ms;
+            const left = (best / scaleMax) * 100;
+            const width = Math.max(2, ((worst - best) / scaleMax) * 100);
+            const avgPos = (avg / scaleMax) * 100;
+            bar = `<div class="hopbar-range ${latClass(h.avg_ms)}" style="left:${left}%;width:${width}%"></div>
+                    <div class="hopbar-avg" style="left:${avgPos}%"></div>`;
+        }
         tr.innerHTML = `
             <td class="c-status"><span class="sdot ${st}"></span></td>
             <td class="c-num">${h.hop_no}</td>
             <td class="c-ip"><code>${esc(h.host)}</code></td>
             <td class="c-name">${esc(h.name)}</td>
-            <td class="c-num ${lossClass(h.loss_pct)}">${fmt(h.loss_pct)}</td>
+            <td class="c-num ${lossCls}"${lossTip}>${fmt(h.loss_pct)}</td>
             <td class="c-num muted">${h.sent || 0}</td>
             <td class="c-num">${fmt(h.last_ms)}</td>
             <td class="c-num ${latClass(h.avg_ms)}">${fmt(h.avg_ms)}</td>
@@ -699,8 +727,7 @@ function renderHops(hops, permissionDenied) {
             <td class="c-num">${fmt(h.worst_ms)}</td>
             <td class="c-graph">
                 <div class="hopbar">
-                    <div class="hopbar-range ${barColor}" style="left:${left}%;width:${width}%"></div>
-                    <div class="hopbar-avg" style="left:${avgPos}%"></div>
+                    ${bar}
                 </div>
             </td>`;
         body.appendChild(tr);
