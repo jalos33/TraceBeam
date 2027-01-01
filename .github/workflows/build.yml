@@ -36,6 +36,9 @@ jobs:
       - name: Dependency security audit (open-source/CVE gate)
         run: pip-audit -r requirements.txt
 
+      - name: Run tests
+        run: python -m unittest discover -t . -s tests -v
+
       - name: Build executable
         run: pyinstaller packaging/tracebeam.spec --distpath dist --workpath build --noconfirm
 
