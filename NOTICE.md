@@ -8,15 +8,15 @@ file exists — to be explicit about what's inside and under what terms.
 
 | Package | Version floor | License | Modified? |
 |---------|---------------|---------|-----------|
-| fastapi | ≥0.166.0 | MIT | No |
-| starlette | ≥1.10.0 | BSD-3-Clause | No |
-| uvicorn | ≥0.56.0 | BSD-3-Clause | No |
+| fastapi | 0.170.8 | MIT | No |
+| starlette | ≥1.11.2 | BSD-3-Clause | No |
+| uvicorn | ≥0.58.0 | BSD-3-Clause | No |
 | sqlalchemy | ≥2.1.10 | MIT | No |
-| apscheduler | ≥3.11.3 | MIT | No |
-| pyyaml | ≥6.0.4 | MIT | No |
+| apscheduler | ≥3.11.4 | MIT | No |
+| pyyaml | ≥6.0.5 | MIT | No |
 | icmplib | ≥3.0.4 | **LGPL-3.0** | No |
-| platformdirs | ≥4.14.9 | MIT | No |
-| Chart.js (vendored, `tracebeam/static/js/vendor/chart.umd.min.js`) | 4.4.7 | MIT | No |
+| platformdirs | ≥4.16.0 | MIT | No |
+| Chart.js (vendored, `tracebeam/static/js/vendor/chart.umd.min.js`) | 4.6.4 | MIT | No |
 
 ## Transitive dependencies bundled in the executables
 
@@ -35,6 +35,7 @@ permissively licensed. The complete bundled runtime closure and its licenses:
 | annotated-types | MIT |
 | anyio | MIT |
 | click | BSD-3-Clause |
+| colorama (Windows only) | BSD-3-Clause |
 | h11 | MIT |
 | httptools | MIT |
 | idna | BSD-3-Clause |
@@ -44,6 +45,7 @@ permissively licensed. The complete bundled runtime closure and its licenses:
 | python-dotenv | BSD-3-Clause |
 | typing-extensions | PSF-2.0 |
 | typing-inspection | MIT |
+| tzdata (Windows only) | Apache-2.0 |
 | tzlocal | MIT |
 | uvloop | Apache-2.0 / MIT (dual) |
 | watchfiles | MIT |

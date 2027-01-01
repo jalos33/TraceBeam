@@ -23,6 +23,8 @@ service, no account, no external backend.
 - **No authentication layer.** Setting `server.host: 0.0.0.0` exposes an
   **unauthenticated** dashboard to the network. Do not do this on an untrusted
   network without putting your own auth/reverse-proxy in front.
+- **Host header check** blocks DNS rebinding. If you serve TraceBeam under a
+  custom DNS name or reverse proxy, list that name in `server.allowed_hosts`.
 
 ## Privileges
 - **Ping-only monitoring** runs unprivileged on macOS/Linux.

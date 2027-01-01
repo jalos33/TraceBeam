@@ -333,7 +333,7 @@ other distros ship it preinstalled. See
 ## Running from source
 
 Prefer this if you want to modify the code, or your OS/architecture doesn't
-have a prebuilt artifact. Requires **Python 3.10+** (developed and packaged
+have a prebuilt artifact. Requires **Python 3.11+** (developed and packaged
 on 3.12 — if `python3 --version` shows something older, install a newer
 Python first).
 
@@ -393,6 +393,7 @@ Copy the repo's `config.yaml` to location (1) to customize. Options:
 server:
   host: 127.0.0.1        # local-only. Change to 0.0.0.0 only if you understand
   port: 8742             # the LAN-exposure tradeoff (see Security)
+  allowed_hosts: []      # extra hostnames to serve under, e.g. behind a proxy
 lan:
   ping_targets: [8.8.8.8, 1.1.1.1, google.com]
   sample_interval_seconds: 2
@@ -554,6 +555,10 @@ traceroute, the ITU-T G.107 E-model).
   local app, so there's no network-facing auth to misconfigure. Only set
   `server.host: 0.0.0.0` if you deliberately want LAN access, and understand
   that exposes the dashboard to your whole network with no authentication.
+- **Rejects unfamiliar `Host` headers**, so a malicious web page can't use DNS
+  rebinding to reach the dashboard through your browser. IP addresses,
+  `localhost` and the machine's own name always work; to use any other name
+  (a custom DNS entry or reverse proxy), add it to `server.allowed_hosts`.
 - **Chart.js is vendored locally** (`tracebeam/static/js/vendor/`) rather than
   loaded from a CDN, so there's no live third-party script dependency and the
   app works fully offline.

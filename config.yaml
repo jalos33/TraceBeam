@@ -5,6 +5,10 @@
 server:
   host: 127.0.0.1
   port: 8742
+  # Extra hostnames the dashboard may be opened under, e.g. [monitor.example.com]
+  # behind a reverse proxy. IP addresses, localhost and this machine's own name
+  # always work; any other name is refused, which blocks DNS-rebinding attacks.
+  allowed_hosts: []
 
 lan:
   ping_targets:
