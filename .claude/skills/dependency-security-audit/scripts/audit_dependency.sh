@@ -9,6 +9,12 @@ set -euo pipefail
 ecosystem="${1:?ecosystem required: pip|npm}"
 target="${2:?package name required, or 'all'}"
 
+# Prefer the project venv's python/pip/pip-audit: the system python3 may be
+# missing pip or be too old to install current releases (macOS ships 3.9).
+if [ -x .venv/bin/python ]; then
+  PATH="$PWD/.venv/bin:$PATH"
+fi
+
 case "$ecosystem" in
   pip)
     command -v pip-audit >/dev/null 2>&1 || pip install --quiet pip-audit
@@ -22,11 +28,11 @@ case "$ecosystem" in
       tmpdir="$(mktemp -d)"
       trap 'rm -rf "$tmpdir"' EXIT
       python3 -m venv "$tmpdir/venv"
-      # shellcheck disable=SC1091
-      source "$tmpdir/venv/bin/activate"
-      pip install --quiet "$target"
-      pip-audit
-      deactivate
+      "$tmpdir/venv/bin/python" -m pip install --quiet --upgrade pip
+      "$tmpdir/venv/bin/python" -m pip install --quiet "$target"
+      # pip-audit scans the environment it is installed in, not the active one,
+      # so it must be pointed at the scratch venv explicitly.
+      PIPAPI_PYTHON_LOCATION="$tmpdir/venv/bin/python" pip-audit
     fi
     ;;
   npm)

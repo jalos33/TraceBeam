@@ -21,7 +21,7 @@ from sqlalchemy.orm import Session
 
 from tracebeam import monitor
 from tracebeam.config import get_config, get_nested
-from tracebeam.database import get_db
+from tracebeam.database import allocate_target_ids, get_db
 from tracebeam.models import MonitorTarget, PingSample, PingRollup, HopStat
 
 router = APIRouter(prefix="/api/monitor", tags=["monitor"])
@@ -406,6 +406,7 @@ def create_target(body: TargetCreate, db: Session = Depends(get_db)):
         raise HTTPException(status_code=400, detail=str(e))
 
     target = MonitorTarget(
+        id=allocate_target_ids(db)[0],
         name=(body.name or body.address).strip(),
         address=body.address.strip(),
         host=host,
@@ -511,6 +512,8 @@ def create_targets_bulk(body: BulkTargetCreate, db: Session = Depends(get_db)):
         })
 
     if rows:
+        for row, target_id in zip(rows, allocate_target_ids(db, len(rows))):
+            row["id"] = target_id
         try:
             for chunk in _chunked(rows, 1000):
                 db.execute(MonitorTarget.__table__.insert(), chunk)

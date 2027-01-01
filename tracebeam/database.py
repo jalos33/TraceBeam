@@ -1,10 +1,11 @@
 """SQLAlchemy database setup."""
 
 import logging
+import threading
 from pathlib import Path
 
 from platformdirs import user_data_dir
-from sqlalchemy import create_engine, event
+from sqlalchemy import create_engine, event, func, select
 from sqlalchemy.orm import sessionmaker, declarative_base
 
 logger = logging.getLogger("tracebeam.database")
@@ -59,6 +60,32 @@ def get_db():
         db.close()
 
 
+_last_target_id = 0
+_target_id_lock = threading.Lock()
+
+
+def allocate_target_ids(db, count: int = 1) -> list[int]:
+    """Reserve ``count`` target ids that have never been used before.
+
+    Left to itself SQLite hands out max(id)+1, so deleting the newest target
+    and adding another reuses its id -- and a ping or trace still in flight for
+    the old target is then stored as the new one's history. The in-memory
+    high-water mark covers that; consulting the history tables as well covers
+    leftover rows from a previous run. Every max() here is an index seek.
+    """
+    global _last_target_id
+    from tracebeam.models import HopStat, MonitorTarget, PingRollup, PingSample
+
+    with _target_id_lock:
+        for column in (MonitorTarget.id, PingSample.target_id,
+                       PingRollup.target_id, HopStat.target_id):
+            _last_target_id = max(
+                _last_target_id, db.execute(select(func.max(column))).scalar() or 0)
+        first = _last_target_id + 1
+        _last_target_id += count
+        return list(range(first, first + count))
+
+
 def _ensure_indexes():
     """Create any index that's declared on a model but missing from the DB.
 
@@ -82,3 +109,7 @@ def init_db():
     from tracebeam import models  # noqa: F401  (registers models on Base.metadata)
     Base.metadata.create_all(bind=engine)
     _ensure_indexes()
+    # Prime the high-water mark, so a target deleted before anything is added
+    # in this run still has its id retired.
+    with SessionLocal() as db:
+        allocate_target_ids(db, 0)

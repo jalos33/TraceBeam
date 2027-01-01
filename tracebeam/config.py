@@ -17,6 +17,8 @@ _default_config = {
     "server": {
         "host": "127.0.0.1",   # local-only by default; single-user desktop app
         "port": 8742,
+        # Extra names the dashboard may be opened under (see config.yaml).
+        "allowed_hosts": [],
     },
     "lan": {
         "ping_targets": ["8.8.8.8", "1.1.1.1", "google.com"],

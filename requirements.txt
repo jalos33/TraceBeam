@@ -1,8 +1,8 @@
-fastapi>=0.166.0
-starlette>=1.10.0
-uvicorn[standard]>=0.56.0
+fastapi==0.170.8
+starlette>=1.11.2
+uvicorn[standard]>=0.58.0
 sqlalchemy>=2.1.10
-apscheduler>=3.11.3
-pyyaml>=6.0.4
+apscheduler>=3.11.4
+pyyaml>=6.0.5
 icmplib>=3.0.4
-platformdirs>=4.14.9
+platformdirs>=4.16.0

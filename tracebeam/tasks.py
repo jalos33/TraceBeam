@@ -22,7 +22,7 @@ from apscheduler.schedulers.asyncio import AsyncIOScheduler
 from sqlalchemy import func, select
 
 from tracebeam.config import get_config, get_nested
-from tracebeam.database import SessionLocal
+from tracebeam.database import SessionLocal, allocate_target_ids
 from tracebeam.models import MonitorTarget, PingSample, PingRollup, HopStat
 from tracebeam import monitor
 
@@ -113,6 +113,7 @@ def seed_targets_from_config():
             except monitor.TargetError:
                 continue
             db.add(MonitorTarget(
+                id=allocate_target_ids(db)[0],
                 name=name, address=address, host=host,
                 protocol="auto", enabled=True, created_at=datetime.utcnow(),
             ))
