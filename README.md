@@ -353,6 +353,9 @@ python -m tracebeam.main
 
 # ...or for hop stats too:
 sudo .venv/bin/python -m tracebeam.main   # macOS/Linux
+
+# Run the tests (no extra packages, no privileges, uses a throwaway database)
+python -m unittest discover -t . -s tests
 ```
 
 ### Python dependencies (all open source, installed by step 3)
